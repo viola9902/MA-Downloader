@@ -68,5 +68,3 @@ dependencies {
     val ltVersion = "2.1.0-38"
     implementation("org.libtorrent4j:libtorrent4j:$ltVersion")
     implementation("org.libtorrent4j:libtorrent4j-android-arm64:$ltVersion")
-    implementation("org.libtorrent4j:libtorrent4j-android-arm:$ltVersion")
-}
