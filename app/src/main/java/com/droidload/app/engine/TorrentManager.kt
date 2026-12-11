@@ -44,7 +44,7 @@ class TorrentManager {
         })
 
         if (source.startsWith("magnet:", ignoreCase = true)) {
-            session.download(source, saveDir, TorrentFlags.SEQUENTIAL_MODE)
+            session.download(source, saveDir)
         } else {
             val torrentInfo = TorrentInfo(File(source))
             session.download(torrentInfo, saveDir)
