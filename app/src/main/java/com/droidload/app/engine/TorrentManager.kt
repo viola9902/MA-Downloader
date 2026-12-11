@@ -10,6 +10,7 @@ import org.libtorrent4j.alerts.Alert
 import org.libtorrent4j.alerts.AlertType
 import org.libtorrent4j.alerts.TorrentFinishedAlert
 import java.io.File
+import java.net.URL
 
 data class TorrentProgress(
     val name: String,
@@ -42,11 +43,19 @@ class TorrentManager {
             }
         })
 
-        val torrentInfo: TorrentInfo? = if (source.startsWith("magnet:", ignoreCase = true)) {
-            val data = session.fetchMagnet(source, 30, saveDir)
-            if (data != null) TorrentInfo.bdecode(data) else null
-        } else {
-            TorrentInfo(File(source))
+        val torrentInfo: TorrentInfo? = when {
+            source.startsWith("magnet:", ignoreCase = true) -> {
+                val data = session.fetchMagnet(source, 30, saveDir)
+                if (data != null) TorrentInfo.bdecode(data) else null
+            }
+            source.startsWith("http", ignoreCase = true) -> {
+                val tempTorrent = File(saveDir, "temp.torrent")
+                URL(source).openStream().use { input ->
+                    tempTorrent.outputStream().use { out -> input.copyTo(out) }
+                }
+                TorrentInfo(tempTorrent)
+            }
+            else -> TorrentInfo(File(source))
         }
 
         if (torrentInfo == null) return@flow

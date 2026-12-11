@@ -35,7 +35,8 @@ fun DarkUnifiedDownloaderScreen(
     selectedCategory: SidebarCategory,
     onSelectCategory: (SidebarCategory) -> Unit,
     onAddClick: () -> Unit,
-    onStopClick: () -> Unit,
+    onPauseClick: () -> Unit,
+    onResumeClick: () -> Unit,
     onDeleteClick: () -> Unit,
     onScheduleClick: () -> Unit,
     onSettingsClick: () -> Unit,
@@ -57,7 +58,7 @@ fun DarkUnifiedDownloaderScreen(
                 .background(darkBg)
                 .statusBarsPadding()
         ) {
-            // الشريط الأفقي العلوي (Add, Stop, Delete, Schedule, Settings)
+            // الشريط الأفقي العلوي: Add, Pause, Resume, Schedule, Settings
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -68,7 +69,8 @@ fun DarkUnifiedDownloaderScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TopBarIconBtn("Add", Icons.Rounded.AddCircle, Color(0xFF10B981), onAddClick)
-                TopBarIconBtn("Stop", Icons.Rounded.StopCircle, Color(0xFFF59E0B), onStopClick)
+                TopBarIconBtn("Pause", Icons.Rounded.PauseCircle, Color(0xFFF59E0B), onPauseClick)
+                TopBarIconBtn("Resume", Icons.Rounded.PlayCircle, Color(0xFF3B82F6), onResumeClick)
                 TopBarIconBtn("Delete", Icons.Rounded.DeleteForever, Color(0xFFEF4444), onDeleteClick)
                 TopBarIconBtn("Schedule", Icons.Rounded.Schedule, Color(0xFF06B6D4), onScheduleClick)
                 TopBarIconBtn("Settings", Icons.Rounded.Settings, Color(0xFFA855F7), onSettingsClick)
@@ -203,7 +205,7 @@ fun DarkUnifiedDownloaderScreen(
                                     LinearProgressIndicator(
                                         progress = { row.progress },
                                         modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)),
-                                        color = row.category.color,
+                                        color = if (row.isPaused) Color(0xFFF59E0B) else row.category.color,
                                         trackColor = Color.White.copy(alpha = 0.1f)
                                     )
                                     Text("${(row.progress * 100).toInt()}%", color = Color(0xFF94A3B8), fontSize = 10.sp)
@@ -238,17 +240,22 @@ fun TopBarIconBtn(label: String, icon: ImageVector, tint: Color, onClick: () -> 
 fun AddDownloadDialog(
     connectionsCount: Int,
     onDismiss: () -> Unit,
-    onConfirmDownload: (url: String, quality: QualityOption) -> Unit
+    onConfirmDownload: (url: String, quality: QualityOption, saveSubFolder: String) -> Unit
 ) {
     var url by remember { mutableStateOf("") }
     var selectedQuality by remember { mutableStateOf(QualityOption.MP4_1080) }
+    var saveSubFolder by remember { mutableStateOf("MA_Downloader") }
 
     LaunchedEffect(url) {
         when {
-            url.startsWith("magnet:", ignoreCase = true) || url.endsWith(".torrent", ignoreCase = true) ->
+            url.startsWith("magnet:", ignoreCase = true) || url.substringBefore("?").endsWith(".torrent", ignoreCase = true) ->
                 selectedQuality = QualityOption.TORRENT
             url.contains("music.youtube.com", ignoreCase = true) ->
                 selectedQuality = QualityOption.MP3_320
+            url.contains("youtube.com", ignoreCase = true) || url.contains("youtu.be", ignoreCase = true) ->
+                selectedQuality = QualityOption.MP4_1080
+            url.isNotBlank() ->
+                selectedQuality = QualityOption.DIRECT
         }
     }
 
@@ -264,17 +271,39 @@ fun AddDownloadDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
-                    placeholder = { Text("ألصق رابط YouTube / Music / Magnet...", fontSize = 13.sp) },
+                    placeholder = { Text("ألصق رابط YouTube / Music / Magnet / مباشر...", fontSize = 13.sp) },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = Color.White,
                         unfocusedTextColor = Color.White,
                         focusedBorderColor = Color(0xFF6366F1),
+                        unfocusedBorderColor = Color.White.copy(0.15f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                // مسار الحفظ الاختياري داخل Download
+                OutlinedTextField(
+                    value = saveSubFolder,
+                    onValueChange = { saveSubFolder = it },
+                    label = { Text("مسار الحفظ داخل Download (اختياري)", fontSize = 12.sp) },
+                    leadingIcon = { Icon(Icons.Rounded.Folder, contentDescription = null, tint = Color(0xFFF59E0B)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedLabelColor = Color(0xFFF59E0B),
+                        unfocusedLabelColor = Color(0xFF94A3B8),
+                        focusedBorderColor = Color(0xFFF59E0B),
                         unfocusedBorderColor = Color.White.copy(0.15f)
                     ),
                     modifier = Modifier.fillMaxWidth()
@@ -288,7 +317,7 @@ fun AddDownloadDialog(
                             .clip(RoundedCornerShape(12.dp))
                             .background(if (isSelected) Color(0xFF6366F1).copy(0.2f) else Color.White.copy(0.04f))
                             .clickable { selectedQuality = option }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         RadioButton(selected = isSelected, onClick = { selectedQuality = option })
@@ -306,7 +335,7 @@ fun AddDownloadDialog(
         },
         confirmButton = {
             Button(
-                onClick = { if (url.isNotBlank()) onConfirmDownload(url.trim(), selectedQuality) },
+                onClick = { if (url.isNotBlank()) onConfirmDownload(url.trim(), selectedQuality, saveSubFolder) },
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981))
             ) {
                 Text("بدء التحميل", color = Color.White)

@@ -1,122 +1,218 @@
 package com.droidload.app.engine
 
-import com.droidload.app.model.DownloadRow
-import com.droidload.app.model.QualityOption
-import com.droidload.app.model.SidebarCategory
-import com.droidload.app.model.SourceEngine
-import com.droidload.app.model.detectDownloadSource
+import android.content.ContentValues
+import android.content.Context
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import com.droidload.app.model.*
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 object DownloadRepository {
     private val _tasks = MutableStateFlow<List<DownloadRow>>(emptyList())
     val tasks: StateFlow<List<DownloadRow>> = _tasks
 
     private val torrentManager = TorrentManager()
+    private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val speedRegex = Regex("""at\s+([\d.]+\s*[KMG]i?B/s)""")
+    private val sizeRegex = Regex("""of\s+~?\s*([\d.]+\s*[KMG]i?B)""")
 
-    fun addAndStartTask(
-        url: String,
-        quality: QualityOption,
-        connectionsCount: Int,
-        outputDir: File,
-        onProgressUpdate: (String, Float, String) -> Unit
-    ): DownloadRow {
+    fun addTask(url: String, quality: QualityOption, saveSubFolder: String): DownloadRow {
         val engine = detectDownloadSource(url)
-        val category = when {
-            quality == QualityOption.TORRENT || engine == SourceEngine.TORRENT_MAGNET || engine == SourceEngine.TORRENT_FILE -> SidebarCategory.TORRENT
-            quality == QualityOption.MP3_320 || engine == SourceEngine.YOUTUBE_MUSIC -> SidebarCategory.MUSIC
-            else -> SidebarCategory.VIDEO
+        val category = when (quality) {
+            QualityOption.TORRENT -> SidebarCategory.TORRENT
+            QualityOption.MP3_320 -> SidebarCategory.MUSIC
+            QualityOption.DIRECT -> detectCategoryFromUrl(url)
+            else -> if (engine == SourceEngine.YOUTUBE_MUSIC) SidebarCategory.MUSIC else SidebarCategory.VIDEO
         }
 
+        val cleanFolder = saveSubFolder.trim().ifBlank { "MA_Downloader" }
         val id = UUID.randomUUID().toString()
         val row = DownloadRow(
             id = id,
             url = url,
-            fileName = url.take(45),
+            fileName = url.substringBefore("?").substringAfterLast("/").ifBlank { url.take(40) },
             category = category,
+            quality = quality,
+            saveSubFolder = cleanFolder,
+            size = "...",
             progress = 0f,
-            speed = "جاري البدء..."
+            speed = "جاري الاتصال..."
         )
         _tasks.value = listOf(row) + _tasks.value
         return row
     }
 
+    fun getTaskById(id: String): DownloadRow? = _tasks.value.find { it.id == id }
+
     suspend fun runDownload(
+        context: Context,
         row: DownloadRow,
-        quality: QualityOption,
-        connectionsCount: Int,
-        outputDir: File
+        connectionsCount: Int
     ) = withContext(Dispatchers.IO) {
-        val engine = detectDownloadSource(row.url)
+        val tempDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "job_${row.id}")
+        tempDir.mkdirs()
 
-        if (engine == SourceEngine.TORRENT_MAGNET || engine == SourceEngine.TORRENT_FILE || quality == QualityOption.TORRENT) {
-            torrentManager.downloadMagnetOrTorrent(row.url, outputDir).collect { tp ->
-                val speedMb = String.format("%.1f MB/s", tp.speedBytesPerSec / (1024f * 1024f))
-                updateRow(row.id, tp.progress, speedMb, tp.name)
-            }
-        } else {
-            val request = YoutubeDLRequest(row.url)
-            request.addOption("-o", "${outputDir.absolutePath}/%(title)s.%(ext)s")
-            request.addOption("--downloader", "aria2c")
-            request.addOption("--downloader-args", "aria2c:-x $connectionsCount -s $connectionsCount -k 1M")
+        val job = coroutineContext[Job]
+        if (job != null) activeJobs[row.id] = job
 
-            if (quality == QualityOption.MP3_320) {
-                request.addOption("-x")
-                request.addOption("--audio-format", "mp3")
-                request.addOption("--audio-quality", "0")
-                request.addOption("--embed-thumbnail")
-                request.addOption("--add-metadata")
+        updateRow(row.id, row.progress, "جاري الاتصال...", null, null, isDownloading = true, isPaused = false)
+
+        try {
+            val engine = detectDownloadSource(row.url)
+
+            if (engine == SourceEngine.TORRENT_MAGNET || engine == SourceEngine.TORRENT_FILE || row.quality == QualityOption.TORRENT) {
+                torrentManager.downloadMagnetOrTorrent(row.url, tempDir).collect { tp ->
+                    updateRow(row.id, tp.progress, formatSpeed(tp.speedBytesPerSec), null, tp.name)
+                }
+            } else if (engine == SourceEngine.DIRECT_HTTP || row.quality == QualityOption.DIRECT) {
+                DirectHttpDownloader.download(row.url, tempDir, connectionsCount) { name, prog, speedBytes, totalBytes ->
+                    val sizeText = if (totalBytes > 0) String.format("%.1f MB", totalBytes / (1024f * 1024f)) else "..."
+                    updateRow(row.id, prog, formatSpeed(speedBytes), sizeText, name)
+                }
             } else {
-                request.addOption("-f", quality.formatCode)
-                request.addOption("--merge-output-format", "mp4")
+                runCatching {
+                    val info = YoutubeDL.getInstance().getInfo(row.url)
+                    if (!info.title.isNullOrBlank()) {
+                        updateRow(row.id, row.progress, "جاري البدء...", null, info.title)
+                    }
+                }
+
+                val request = YoutubeDLRequest(row.url)
+                request.addOption("-o", "${tempDir.absolutePath}/%(title)s.%(ext)s")
+                request.addOption("--no-mtime")
+                request.addOption("--continue")
+                request.addOption("--concurrent-fragments", connectionsCount.toString())
+
+                if (row.quality == QualityOption.MP3_320 || engine == SourceEngine.YOUTUBE_MUSIC) {
+                    request.addOption("-x")
+                    request.addOption("--audio-format", "mp3")
+                    request.addOption("--audio-quality", "0")
+                    request.addOption("--embed-thumbnail")
+                    request.addOption("--add-metadata")
+                } else {
+                    request.addOption("-f", row.quality.formatCode)
+                    request.addOption("--merge-output-format", "mp4")
+                }
+
+                YoutubeDL.getInstance().execute(request, row.id) { progress, _, line ->
+                    val parsedSpeed = speedRegex.find(line)?.groupValues?.get(1)
+                        ?.replace("KiB", "KB")?.replace("MiB", "MB")?.replace("GiB", "GB")
+                        ?: "جاري التحميل..."
+                    val parsedSize = sizeRegex.find(line)?.groupValues?.get(1)
+                        ?.replace("KiB", "KB")?.replace("MiB", "MB")?.replace("GiB", "GB")
+
+                    updateRow(row.id, (progress / 100f).coerceIn(0f, 1f), parsedSpeed, parsedSize, null)
+                }
             }
 
-            YoutubeDL.getInstance().execute(request, row.id) { progress, _, line ->
-                updateRow(row.id, (progress / 100f).coerceIn(0f, 1f), "نشط (${connectionsCount}x)", null)
+            moveFilesToPublicDownloads(context, tempDir, row.saveSubFolder)
+            tempDir.deleteRecursively()
+            updateRow(row.id, 1f, "مكتمل", null, null, isDownloading = false, isPaused = false)
+        } catch (e: CancellationException) {
+            // عند الإيقاف المؤقت Pause نحتفظ بملفات tempDir للاستكمال لاحقاً
+            updateRow(row.id, getTaskById(row.id)?.progress ?: row.progress, "متوقف مؤقتاً", null, null, isDownloading = false, isPaused = true)
+        } catch (e: Exception) {
+            val current = getTaskById(row.id)
+            if (current?.isPaused == true) {
+                updateRow(row.id, current.progress, "متوقف مؤقتاً", null, null, isDownloading = false, isPaused = true)
+            } else {
+                updateRow(row.id, 0f, "فشل التحميل", null, null, isDownloading = false, isPaused = false)
+            }
+            e.printStackTrace()
+        } finally {
+            activeJobs.remove(row.id)
+        }
+    }
+
+    private fun moveFilesToPublicDownloads(context: Context, sourceDir: File, subFolder: String) {
+        val files = sourceDir.listFiles() ?: return
+        for (file in files) {
+            if (!file.isFile || file.name == "temp.torrent" || file.name.endsWith(".part")) continue
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, file.name)
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$subFolder")
+                }
+                val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                uri?.let {
+                    context.contentResolver.openOutputStream(it)?.use { out ->
+                        file.inputStream().use { input -> input.copyTo(out) }
+                    }
+                }
+            } else {
+                val destDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), subFolder)
+                destDir.mkdirs()
+                file.copyTo(File(destDir, file.name), overwrite = true)
             }
         }
     }
 
-    private fun updateRow(id: String, progress: Float, speed: String, newName: String?) {
+    private fun formatSpeed(bytesPerSec: Int): String {
+        val kb = bytesPerSec / 1024f
+        return if (kb >= 1024f) String.format("%.1f MB/s", kb / 1024f)
+        else String.format("%.0f KB/s", kb)
+    }
+
+    private fun updateRow(
+        id: String,
+        progress: Float,
+        speed: String,
+        size: String?,
+        newName: String?,
+        isDownloading: Boolean? = null,
+        isPaused: Boolean? = null
+    ) {
         _tasks.value = _tasks.value.map {
             if (it.id == id) it.copy(
                 progress = progress,
-                speed = if (progress >= 1f) "مكتمل" else speed,
-                fileName = newName ?: it.fileName
+                speed = speed,
+                size = size ?: it.size,
+                fileName = newName ?: it.fileName,
+                isDownloading = isDownloading ?: it.isDownloading,
+                isPaused = isPaused ?: it.isPaused
             ) else it
         }
     }
 
     fun toggleSelect(id: String) {
-        _tasks.value = _tasks.value.map {
-            if (it.id == id) it.copy(isSelected = !it.isSelected) else it
-        }
+        _tasks.value = _tasks.value.map { if (it.id == id) it.copy(isSelected = !it.isSelected) else it }
     }
 
     fun toggleSelectAll(displayedIds: Set<String>) {
         val allSelected = _tasks.value.filter { it.id in displayedIds }.all { it.isSelected }
-        _tasks.value = _tasks.value.map {
-            if (it.id in displayedIds) it.copy(isSelected = !allSelected) else it
+        _tasks.value = _tasks.value.map { if (it.id in displayedIds) it.copy(isSelected = !allSelected) else it }
+    }
+
+    fun pauseSelected() {
+        val selected = _tasks.value.filter { it.isSelected && it.isDownloading }
+        selected.forEach { row ->
+            _tasks.value = _tasks.value.map {
+                if (it.id == row.id) it.copy(isDownloading = false, isPaused = true, speed = "متوقف مؤقتاً") else it
+            }
+            YoutubeDL.getInstance().destroyProcessById(row.id)
+            activeJobs[row.id]?.cancel()
         }
     }
 
-    fun stopSelected() {
-        _tasks.value.filter { it.isSelected }.forEach {
-            YoutubeDL.getInstance().destroyProcessById(it.id)
+    fun deleteSelected(context: Context) {
+        val selected = _tasks.value.filter { it.isSelected }
+        selected.forEach { row ->
+            YoutubeDL.getInstance().destroyProcessById(row.id)
+            activeJobs[row.id]?.cancel()
+            File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "job_${row.id}").deleteRecursively()
         }
-        _tasks.value = _tasks.value.map {
-            if (it.isSelected) it.copy(isDownloading = false, speed = "متوقف") else it
-        }
-    }
-
-    fun deleteSelected() {
-        stopSelected()
         _tasks.value = _tasks.value.filterNot { it.isSelected }
+    }
+
+    fun getSelectedPausedIds(): List<String> {
+        return _tasks.value.filter { it.isSelected && it.isPaused }.map { it.id }
     }
 }

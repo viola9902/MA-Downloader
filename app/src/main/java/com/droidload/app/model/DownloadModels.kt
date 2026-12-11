@@ -18,7 +18,8 @@ enum class QualityOption(val label: String, val formatCode: String) {
     MP4_1080("فيديو MP4 • 1080p", "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]"),
     MP4_720("فيديو MP4 • 720p", "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]"),
     MP3_320("صوت MP3 • 320kbps", "mp3"),
-    TORRENT("تورنت / Magnet URL", "torrent")
+    TORRENT("تورنت / Magnet URL", "torrent"),
+    DIRECT("تحميل ملف مباشر (MP4/MP3/ZIP/APK)", "direct")
 }
 
 enum class SourceEngine {
@@ -30,20 +31,35 @@ data class DownloadRow(
     val url: String,
     val fileName: String,
     val category: SidebarCategory,
+    val quality: QualityOption = QualityOption.MP4_1080,
+    val saveSubFolder: String = "MA_Downloader",
     val size: String = "...",
     val progress: Float = 0f,
     val speed: String = "في الانتظار",
     val isSelected: Boolean = false,
-    val isDownloading: Boolean = true
+    val isDownloading: Boolean = true,
+    val isPaused: Boolean = false
 )
 
 fun detectDownloadSource(input: String): SourceEngine {
     val trimmed = input.trim()
+    val cleanUrl = trimmed.substringBefore("?").lowercase()
     return when {
         trimmed.startsWith("magnet:", ignoreCase = true) -> SourceEngine.TORRENT_MAGNET
-        trimmed.endsWith(".torrent", ignoreCase = true) -> SourceEngine.TORRENT_FILE
+        cleanUrl.endsWith(".torrent") -> SourceEngine.TORRENT_FILE
         trimmed.contains("music.youtube.com", ignoreCase = true) -> SourceEngine.YOUTUBE_MUSIC
         trimmed.contains("youtube.com", ignoreCase = true) || trimmed.contains("youtu.be", ignoreCase = true) -> SourceEngine.YOUTUBE_VIDEO
         else -> SourceEngine.DIRECT_HTTP
+    }
+}
+
+fun detectCategoryFromUrl(url: String): SidebarCategory {
+    val clean = url.substringBefore("?").lowercase()
+    return when {
+        url.startsWith("magnet:", true) || clean.endsWith(".torrent") -> SidebarCategory.TORRENT
+        clean.endsWith(".zip") || clean.endsWith(".rar") || clean.endsWith(".7z") -> SidebarCategory.COMPRESSED
+        clean.endsWith(".apk") || clean.endsWith(".exe") -> SidebarCategory.PROGRAMS
+        clean.endsWith(".mp3") || clean.endsWith(".flac") || clean.endsWith(".m4a") || url.contains("music.youtube.com", true) -> SidebarCategory.MUSIC
+        else -> SidebarCategory.VIDEO
     }
 }

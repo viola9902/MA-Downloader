@@ -28,7 +28,6 @@ object DirectHttpDownloader {
         var fileName = extractFileName(fileUrl, probeConn.getHeaderField("Content-Disposition"))
         probeConn.disconnect()
 
-        // بعض السيرفرات لا تدعم HEAD، نجرب GET
         if (totalSize <= 0L) {
             val getConn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -42,11 +41,12 @@ object DirectHttpDownloader {
         }
 
         val outFile = File(outputDir, fileName)
-        val downloadedBytes = AtomicLong(0L)
+        val existingBytes = if (outFile.exists()) outFile.length() else 0L
+        val downloadedBytes = AtomicLong(existingBytes)
         val startTime = System.currentTimeMillis()
 
         val progressJob = launch {
-            var lastBytes = 0L
+            var lastBytes = existingBytes
             var lastTime = startTime
             while (isActive) {
                 delay(800)
@@ -62,7 +62,26 @@ object DirectHttpDownloader {
         }
 
         try {
-            if (totalSize > 0 && acceptRanges && connectionsCount > 1) {
+            if (existingBytes > 0 && acceptRanges && totalSize > existingBytes) {
+                // استكمال التحميل (Resume) من آخر بايت تم حفظه
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    setRequestProperty("Range", "bytes=$existingBytes-${totalSize - 1}")
+                    setRequestProperty("User-Agent", "Mozilla/5.0")
+                    instanceFollowRedirects = true
+                }
+                conn.inputStream.use { input ->
+                    RandomAccessFile(outFile, "rw").use { raf ->
+                        raf.seek(existingBytes)
+                        val buffer = ByteArray(16 * 1024)
+                        var read: Int
+                        while (isActive && input.read(buffer).also { read = it } != -1) {
+                            raf.write(buffer, 0, read)
+                            downloadedBytes.addAndGet(read.toLong())
+                        }
+                    }
+                }
+                conn.disconnect()
+            } else if (totalSize > 0 && acceptRanges && connectionsCount > 1) {
                 RandomAccessFile(outFile, "rw").use { it.setLength(totalSize) }
                 val parts = connectionsCount.coerceIn(1, 16)
                 val chunkSize = totalSize / parts
@@ -82,7 +101,7 @@ object DirectHttpDownloader {
                                     raf.seek(start)
                                     val buffer = ByteArray(16 * 1024)
                                     var read: Int
-                                    while (input.read(buffer).also { read = it } != -1) {
+                                    while (isActive && input.read(buffer).also { read = it } != -1) {
                                         raf.write(buffer, 0, read)
                                         downloadedBytes.addAndGet(read.toLong())
                                     }
@@ -101,7 +120,7 @@ object DirectHttpDownloader {
                     outFile.outputStream().use { output ->
                         val buffer = ByteArray(16 * 1024)
                         var read: Int
-                        while (input.read(buffer).also { read = it } != -1) {
+                        while (isActive && input.read(buffer).also { read = it } != -1) {
                             output.write(buffer, 0, read)
                             downloadedBytes.addAndGet(read.toLong())
                         }
@@ -109,7 +128,7 @@ object DirectHttpDownloader {
                 }
                 conn.disconnect()
             }
-            onProgress(fileName, 1f, 0, totalSize)
+            if (isActive) onProgress(fileName, 1f, 0, totalSize)
         } finally {
             progressJob.cancel()
         }

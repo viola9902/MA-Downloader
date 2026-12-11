@@ -39,8 +39,17 @@ class MainActivity : ComponentActivity() {
                 selectedCategory = selectedCategory,
                 onSelectCategory = { selectedCategory = it },
                 onAddClick = { showAddDialog = true },
-                onStopClick = { DownloadRepository.stopSelected() },
-                onDeleteClick = { DownloadRepository.deleteSelected() },
+                onPauseClick = { DownloadRepository.pauseSelected() },
+                onResumeClick = {
+                    DownloadRepository.getSelectedPausedIds().forEach { resumeId ->
+                        val intent = Intent(this@MainActivity, DownloadService::class.java).apply {
+                            putExtra("resumeId", resumeId)
+                            putExtra("connections", connectionsCount)
+                        }
+                        ContextCompat.startForegroundService(this@MainActivity, intent)
+                    }
+                },
+                onDeleteClick = { DownloadRepository.deleteSelected(this@MainActivity) },
                 onScheduleClick = { /* WorkManager scheduling hook */ },
                 onSettingsClick = { showSettingsDialog = true },
                 onToggleSelectAll = { ids -> DownloadRepository.toggleSelectAll(ids) },
@@ -51,11 +60,12 @@ class MainActivity : ComponentActivity() {
                 AddDownloadDialog(
                     connectionsCount = connectionsCount,
                     onDismiss = { showAddDialog = false },
-                    onConfirmDownload = { url, quality ->
+                    onConfirmDownload = { url, quality, saveSubFolder ->
                         showAddDialog = false
                         val intent = Intent(this@MainActivity, DownloadService::class.java).apply {
                             putExtra("url", url)
                             putExtra("quality", quality.name)
+                            putExtra("saveSubFolder", saveSubFolder)
                             putExtra("connections", connectionsCount)
                         }
                         ContextCompat.startForegroundService(this@MainActivity, intent)
