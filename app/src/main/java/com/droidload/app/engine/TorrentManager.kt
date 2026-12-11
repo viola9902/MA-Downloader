@@ -5,7 +5,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import org.libtorrent4j.AlertListener
 import org.libtorrent4j.SessionManager
-import org.libtorrent4j.TorrentFlags
 import org.libtorrent4j.TorrentInfo
 import org.libtorrent4j.alerts.Alert
 import org.libtorrent4j.alerts.AlertType
@@ -43,25 +42,31 @@ class TorrentManager {
             }
         })
 
-        if (source.startsWith("magnet:", ignoreCase = true)) {
-            session.download(source, saveDir)
+        val torrentInfo: TorrentInfo? = if (source.startsWith("magnet:", ignoreCase = true)) {
+            val data = session.fetchMagnet(source, 30, saveDir)
+            if (data != null) TorrentInfo.bdecode(data) else null
         } else {
-            val torrentInfo = TorrentInfo(File(source))
-            session.download(torrentInfo, saveDir)
+            TorrentInfo(File(source))
         }
 
+        if (torrentInfo == null) return@flow
+
+        session.download(torrentInfo, saveDir)
+        val infoHash = torrentInfo.infoHash()
+
         while (!isDone) {
-            val handles = session.stats()
-            val rate = handles.downloadRate().toInt()
+            val status = session.find(infoHash)?.status()
+            val rate = session.stats().downloadRate().toInt()
             emit(
                 TorrentProgress(
-                    name = if (source.startsWith("magnet:", true)) "Magnet Download" else File(source).name,
-                    progress = 0.0f,
+                    name = torrentInfo.name(),
+                    progress = status?.progress() ?: 0f,
                     speedBytesPerSec = rate,
-                    seeds = 0,
-                    isFinished = isDone
+                    seeds = status?.numSeeds() ?: 0,
+                    isFinished = status?.isFinished ?: false
                 )
             )
+            if (status?.isFinished == true) isDone = true
             delay(1000)
         }
     }
