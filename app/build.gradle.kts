@@ -58,15 +58,15 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    // YouTube / YouTube Music / FFmpeg / aria2c (16 connections)
-    val ytdlVersion = "0.17.2"
+    // YouTube / YouTube Music / FFmpeg / aria2c
+    val ytdlVersion = "0.18.1"
     implementation("io.github.junkfood02.youtubedl-android:library:$ytdlVersion")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:$ytdlVersion")
     implementation("io.github.junkfood02.youtubedl-android:aria2c:$ytdlVersion")
 
     // Torrent & Magnet URL Engine
-    val ltVersion = "2.1.0-31"
+    val ltVersion = "2.1.0-38"
     implementation("org.libtorrent4j:libtorrent4j:$ltVersion")
     implementation("org.libtorrent4j:libtorrent4j-android-arm64:$ltVersion")
-    implementation("org.libtorrent4j:libtorrent4j-android-armv7:$ltVersion")
+    implementation("org.libtorrent4j:libtorrent4j-android-arm:$ltVersion")
 }
