@@ -63,7 +63,6 @@ object DirectHttpDownloader {
 
         try {
             if (existingBytes > 0 && acceptRanges && totalSize > existingBytes) {
-                // استكمال التحميل (Resume) من آخر بايت تم حفظه
                 val conn = (url.openConnection() as HttpURLConnection).apply {
                     setRequestProperty("Range", "bytes=$existingBytes-${totalSize - 1}")
                     setRequestProperty("User-Agent", "Mozilla/5.0")
@@ -73,8 +72,9 @@ object DirectHttpDownloader {
                     RandomAccessFile(outFile, "rw").use { raf ->
                         raf.seek(existingBytes)
                         val buffer = ByteArray(16 * 1024)
-                        var read: Int
-                        while (isActive && input.read(buffer).also { read = it } != -1) {
+                        while (isActive) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
                             raf.write(buffer, 0, read)
                             downloadedBytes.addAndGet(read.toLong())
                         }
@@ -100,8 +100,9 @@ object DirectHttpDownloader {
                                 RandomAccessFile(outFile, "rw").use { raf ->
                                     raf.seek(start)
                                     val buffer = ByteArray(16 * 1024)
-                                    var read: Int
-                                    while (isActive && input.read(buffer).also { read = it } != -1) {
+                                    while (isActive) {
+                                        val read = input.read(buffer)
+                                        if (read == -1) break
                                         raf.write(buffer, 0, read)
                                         downloadedBytes.addAndGet(read.toLong())
                                     }
@@ -119,8 +120,9 @@ object DirectHttpDownloader {
                 conn.inputStream.use { input ->
                     outFile.outputStream().use { output ->
                         val buffer = ByteArray(16 * 1024)
-                        var read: Int
-                        while (isActive && input.read(buffer).also { read = it } != -1) {
+                        while (isActive) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
                             output.write(buffer, 0, read)
                             downloadedBytes.addAndGet(read.toLong())
                         }
