@@ -1,10 +1,14 @@
 package com.droidload.app.engine
 
+import android.app.Notification
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.media.RingtoneManager
+import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.droidload.app.DroidLoadApp
 import com.droidload.app.model.QualityOption
@@ -24,7 +28,7 @@ class DownloadService : Service() {
             val qualityName = intent.getStringExtra("quality") ?: QualityOption.MP4_1080.name
             val customFileName = intent.getStringExtra("customFileName") ?: ""
             val saveTreeUri = intent.getStringExtra("saveTreeUri")
-            val quality = QualityOption.valueOf(qualityName)
+            val quality = runCatching { QualityOption.valueOf(qualityName) }.getOrDefault(QualityOption.MP4_1080)
             DownloadRepository.addTask(url, quality, customFileName, saveTreeUri)
         }
 
@@ -38,7 +42,7 @@ class DownloadService : Service() {
             .setProgress(100, 0, true)
             .build()
 
-        startForeground(101, initialNotification)
+        startForegroundWithType(initialNotification)
 
         val observerJob = serviceScope.launch {
             DownloadRepository.tasks.collect { list ->
@@ -66,6 +70,8 @@ class DownloadService : Service() {
                 if (finishedTask?.progress == 1f && !finishedTask.isPaused) {
                     showCompletionNotification(notificationManager, finishedTask.fileName)
                 }
+            } catch (e: Exception) {
+                Log.e("DownloadService", "Service download error for ${row.id}", e)
             } finally {
                 observerJob.cancel()
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -74,6 +80,14 @@ class DownloadService : Service() {
         }
 
         return START_NOT_STICKY
+    }
+
+    private fun startForegroundWithType(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(101, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(101, notification)
+        }
     }
 
     private fun showCompletionNotification(manager: NotificationManager, fileName: String) {
@@ -93,4 +107,9 @@ class DownloadService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        serviceScope.cancel()
+        super.onDestroy()
+    }
 }
