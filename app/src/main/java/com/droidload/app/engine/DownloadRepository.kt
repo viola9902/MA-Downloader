@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import com.droidload.app.model.*
 import com.yausername.youtubedl_android.YoutubeDL
@@ -16,13 +17,18 @@ import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 object DownloadRepository {
+    private const val TAG = "DroidLoadRepo"
+
     private val _tasks = MutableStateFlow<List<DownloadRow>>(emptyList())
     val tasks: StateFlow<List<DownloadRow>> = _tasks
 
     private val torrentManager = TorrentManager()
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val ytDlpUpdatedThisSession = AtomicBoolean(false)
+
     private val speedRegex = Regex("""at\s+([\d.]+\s*[KMG]i?B/s)""")
     private val sizeRegex = Regex("""of\s+~?\s*([\d.]+\s*[KMG]i?B)""")
     private val destRegex = Regex("""Destination:\s+(.+)""")
@@ -59,13 +65,37 @@ object DownloadRepository {
 
     fun getTaskById(id: String): DownloadRow? = _tasks.value.find { it.id == id }
 
+    private suspend fun ensureYoutubeDlUpdated(context: Context, taskId: String) {
+        if (ytDlpUpdatedThisSession.compareAndSet(false, true)) {
+            updateRow(taskId, 0f, "تحديث محرك اليوتيوب...", null, null, isDownloading = true, isPaused = false)
+            val result = withTimeoutOrNull(25_000L) {
+                runCatching {
+                    val status = YoutubeDL.getInstance().updateYoutubeDL(context.applicationContext)
+                    Log.i(TAG, "YoutubeDL update status: $status")
+                }.onFailure { err ->
+                    Log.w(TAG, "YoutubeDL update failed (continuing with bundled version)", err)
+                }
+            }
+            if (result == null) {
+                Log.w(TAG, "YoutubeDL update timed out (continuing with bundled version)")
+            }
+            updateRow(taskId, 0f, "جاري الاتصال...", null, null, isDownloading = true, isPaused = false)
+        }
+    }
+
     suspend fun runDownload(
         context: Context,
         row: DownloadRow,
         connectionsCount: Int
     ) = withContext(Dispatchers.IO) {
-        val tempDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "job_${row.id}")
-        tempDir.mkdirs()
+        val appContext = context.applicationContext
+        val tempDir = File(appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "job_${row.id}")
+        if (!tempDir.exists() && !tempDir.mkdirs()) {
+            val msg = "تعذر إنشاء مجلد مؤقت"
+            Log.e(TAG, "$msg: ${tempDir.absolutePath}")
+            updateRow(row.id, 0f, msg, null, null, isDownloading = false, isPaused = false)
+            return@withContext
+        }
 
         val job = coroutineContext[Job]
         if (job != null) activeJobs[row.id] = job
@@ -74,6 +104,7 @@ object DownloadRepository {
 
         try {
             val engine = detectDownloadSource(row.url)
+            Log.d(TAG, "Starting task=${row.id}, engine=$engine, quality=${row.quality}, url=${row.url}")
 
             if (engine == SourceEngine.TORRENT_MAGNET || engine == SourceEngine.TORRENT_FILE || row.quality == QualityOption.TORRENT) {
                 torrentManager.downloadMagnetOrTorrent(row.url, tempDir).collect { tp ->
@@ -86,6 +117,8 @@ object DownloadRepository {
                     updateRow(row.id, prog, formatSpeed(speedBytes), sizeText, displayName)
                 }
             } else {
+                ensureYoutubeDlUpdated(appContext, row.id)
+
                 val templateName = if (row.customFileName.isNotBlank()) {
                     "${row.customFileName}.%(ext)s"
                 } else {
@@ -113,6 +146,9 @@ object DownloadRepository {
                 }
 
                 YoutubeDL.getInstance().execute(request, row.id) { progress, _, line ->
+                    if (line.isNotBlank()) {
+                        Log.d(TAG, "[yt-dlp:${row.id}] $line")
+                    }
                     val parsedDest = destRegex.find(line)?.groupValues?.get(1)?.let { File(it).name }
                     val parsedSpeed = speedRegex.find(line)?.groupValues?.get(1)
                         ?.replace("KiB", "KB")?.replace("MiB", "MB")?.replace("GiB", "GB")
@@ -125,20 +161,26 @@ object DownloadRepository {
                 }
             }
 
-            moveFilesToDestination(context, tempDir, row.customFileName, row.saveTreeUri)
+            moveFilesToDestination(appContext, tempDir, row.customFileName, row.saveTreeUri)
             tempDir.deleteRecursively()
             updateRow(row.id, 1f, "مكتمل", null, null, isDownloading = false, isPaused = false)
         } catch (e: CancellationException) {
+            Log.i(TAG, "Task ${row.id} cancelled/paused")
             updateRow(row.id, getTaskById(row.id)?.progress ?: row.progress, "متوقف مؤقتاً", null, null, isDownloading = false, isPaused = true)
+            throw e
         } catch (e: Exception) {
+            Log.e(TAG, "Download failed for task=${row.id}, url=${row.url}", e)
             val current = getTaskById(row.id)
             if (current?.isPaused == true) {
                 updateRow(row.id, current.progress, "متوقف مؤقتاً", null, null, isDownloading = false, isPaused = true)
             } else {
-                val errMsg = e.message?.take(28) ?: "فشل التحميل"
-                updateRow(row.id, 0f, errMsg, null, null, isDownloading = false, isPaused = false)
+                val rawDetail = e.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: e.message?.takeIf { it.isNotBlank() }
+                    ?: e::class.simpleName
+                    ?: "خطأ غير معروف"
+                val errDisplay = "خطأ: $rawDetail"
+                updateRow(row.id, 0f, errDisplay, null, null, isDownloading = false, isPaused = false)
             }
-            e.printStackTrace()
         } finally {
             activeJobs.remove(row.id)
         }
